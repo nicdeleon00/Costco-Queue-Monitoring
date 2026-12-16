@@ -156,6 +156,35 @@ def focus(hwnd):
 
 
 # ---------- reading queue pages ----------
+def progress_value(node):
+    """Progress percent (0-100) for a progressbar element, or None.
+
+    On the queue page the bar is <div role="progressbar" aria-valuenow="51">,
+    which UIA exposes as its RangeValue. Fallbacks: the fill's width relative
+    to the bar, then any visible 'xx%' text.
+    """
+    try:
+        v = float(node.iface_range_value.CurrentValue)
+        if 0 <= v <= 100:
+            return v
+    except Exception:
+        pass
+    try:
+        bar = node.rectangle()
+        if bar.width() > 0:
+            for kid in node.children():
+                r = kid.rectangle()
+                if r.width() > 0 and r.height() >= bar.height() * 0.5:
+                    return round(100.0 * r.width() / bar.width(), 1)
+    except Exception:
+        pass
+    try:
+        m = PCT.search(node.window_text() or '')
+        return float(m.group(1)) if m else None
+    except Exception:
+        return None
+
+
 def scan_hwnds(wanted):
     """Return {hwnd: {'ids', 'pct', 'timer', 'body'}} for the given Chrome window handles."""
     import comtypes
@@ -185,14 +214,7 @@ def scan_hwnds(wanted):
                     bodies.append('\n'.join(parts))
                 body = '\n'.join(bodies)
                 ids = list(dict.fromkeys(ID.findall(body)))
-                vals = []
-                for n in progress:
-                    try:
-                        vals.append(float(n.iface_range_value.CurrentValue))
-                    except Exception:
-                        m = PCT.search(n.window_text() or '')
-                        if m:
-                            vals.append(float(m.group(1)))
+                vals = [v for v in (progress_value(n) for n in progress) if v is not None]
                 if vals:
                     pct = vals[0]
                 else:
