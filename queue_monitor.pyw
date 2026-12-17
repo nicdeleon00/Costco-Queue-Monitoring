@@ -367,6 +367,7 @@ class App:
         root.protocol('WM_DELETE_WINDOW', self.on_close)
         self.refresh_tree()
         self.schedule_check()
+        self.adopt_open_windows()
         self.root.after(100, self._pump)
 
     # ----- helpers -----
@@ -520,9 +521,19 @@ class App:
         self.run_check(auto=True)
         self.schedule_check()
 
+    def adopt_open_windows(self):
+        """Track Chrome windows that are already open and were not launched by this app."""
+        tracked = {v['hwnd'] for v in self.info.values()}
+        for hw in chrome_hwnds():
+            if hw in tracked:
+                continue
+            self.info[f'window-{hw}'] = {'name': 'Open window', 'hwnd': hw, 'slot': None,
+                                         'state': 'open', 'last': None, 'page': '—'}
+
     def run_check(self, auto=False):
         if self.scanning:
             return
+        self.adopt_open_windows()
         wanted = {v['hwnd']: k for k, v in self.info.items() if v['state'] in ('open', 'parked')}
         if not wanted:
             if not auto:
@@ -570,7 +581,9 @@ class App:
             info['last'] = {'time': shown, 'ids': r['ids'], 'pct': pct,
                             'change': change, 'timer': r['timer']}
             bodies.append(f"{info['name']}\n{r['body']}")
-            write_log(stamp, info['name'], folder, r['ids'], pct, r['timer'])
+            # Log only windows that show queue data, not every Chrome window.
+            if r['ids'] or pct is not None:
+                write_log(stamp, info['name'], folder, r['ids'], pct, r['timer'])
         self.raw = bodies
         self.refresh_tree()
         note = f' Error: {err}' if err else ''
