@@ -13,7 +13,7 @@ On first run it installs its one dependency, pywinauto, by itself.
   shows them in a table with a live progress bar, and appends each check to
   queue_log.csv next to this file.
 """
-import csv, importlib, json, math, os, re, subprocess, sys, threading, time
+import csv, importlib, json, math, os, queue, re, subprocess, sys, threading, time
 import ctypes
 from ctypes import wintypes
 from datetime import datetime
@@ -44,6 +44,10 @@ def pick_timer(body):
         return 'Not found'
     if len(found) == 1:
         return found[0]
+    # The queue reports time left as "... an hour" wording; prefer that over other "N minutes" text.
+    hourish = [f for f in found if 'hour' in f.lower()]
+    if len(hourish) == 1:
+        return hourish[0]
     return 'Ambiguous: ' + ' | '.join(found[:3])
 
 
@@ -189,6 +193,11 @@ def progress_value(node):
         return None
 
 
+def is_devtools_text(s):
+    """Text from Chrome DevTools' Elements panel (raw HTML), not page content."""
+    return s.startswith('\xa0') or '<' in s or 'class=' in s
+
+
 def scan_hwnds(wanted):
     """Return {hwnd: {'title', 'ids', 'pct', 'timer', 'body'}} for the given Chrome window handles."""
     import comtypes
@@ -202,9 +211,10 @@ def scan_hwnds(wanted):
             try:
                 title = win.window_text()
                 bodies = []; progress = []; by_id = {}
-                for doc in win.descendants(control_type='Document'):
-                    parts = [doc.window_text()]
-                    for node in doc.descendants():
+                # Chrome only exposes its page document on some scans, so read the whole window.
+                for doc in [win]:
+                    parts = [win.window_text()]
+                    for node in win.descendants():
                         try:
                             # Chrome exposes the page's element id as the UIA automation id.
                             aid = node.element_info.automation_id
@@ -221,7 +231,7 @@ def scan_hwnds(wanted):
                             pass
                         try:
                             s = node.window_text().strip()
-                            if s and s not in parts:
+                            if s and s not in parts and not is_devtools_text(s):
                                 parts.append(s)
                         except Exception:
                             pass
@@ -290,6 +300,7 @@ def change_style(ch):
 class App:
     def __init__(self, root):
         self.root = root
+        self.ui_q = queue.Queue()
         root.title('Queue Monitor')
         root.geometry('1140x680')
         self.stop_evt = threading.Event()
@@ -356,10 +367,25 @@ class App:
         root.protocol('WM_DELETE_WINDOW', self.on_close)
         self.refresh_tree()
         self.schedule_check()
+        self.root.after(100, self._pump)
 
     # ----- helpers -----
     def ui(self, fn, *args):
-        self.root.after(0, lambda: fn(*args))
+        """Called from worker threads. Tk is not thread-safe, so queue the call for the main thread."""
+        self.ui_q.put((fn, args))
+
+    def _pump(self):
+        """Runs on the main thread: applies queued UI updates."""
+        while True:
+            try:
+                fn, args = self.ui_q.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                fn(*args)
+            except Exception as e:
+                self.status.set(f'UI error: {e}')
+        self.root.after(100, self._pump)
 
     def set_status(self, text):
         self.status.set(text)
