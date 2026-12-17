@@ -595,11 +595,18 @@ class App:
             if title:
                 info['page'] = title[:28]
             pct = r['pct']
-            prev = [p for p in self.history.get(folder, []) if p is not None]
+            hist = self.history.setdefault(folder, [])
+            prev = [p for _, p in hist if p is not None]
             change = (pct - prev[-1]) if (pct is not None and prev) else None
-            self.history.setdefault(folder, []).append(pct)
+            hist.append((time.time(), pct))
+            del hist[:-200]
+            timer = r['timer']
+            if (timer == 'Not found' or timer.startswith('Ambiguous')) and pct is not None:
+                est = self.estimate_time_left(folder)
+                if est:
+                    timer = est
             info['last'] = {'time': shown, 'ids': r['ids'], 'pct': pct,
-                            'change': change, 'timer': r['timer']}
+                            'change': change, 'timer': timer}
             bodies.append(f"{info['name']}\n{r['body']}")
             # Log only windows that show queue data, not every Chrome window.
             if r['ids'] or pct is not None:
@@ -609,19 +616,47 @@ class App:
         note = f' Error: {err}' if err else ''
         self.set_status(f'Checked {len(wanted)} windows at {shown}.{note}')
 
+    def estimate_time_left(self, folder):
+        """Estimate time left from how fast progress has moved recently. Returns text, or None."""
+        pts = [(t, p) for t, p in self.history.get(folder, []) if p is not None]
+        if len(pts) < 2:
+            return None
+        now = time.time()
+        recent = [(t, p) for t, p in pts if now - t <= 1200]  # last 20 minutes
+        if len(recent) < 2:
+            recent = pts[-2:]
+        (t0, p0), (t1, p1) = recent[0], recent[-1]
+        hours = (t1 - t0) / 3600.0
+        gained = p1 - p0
+        if hours <= 0:
+            return None
+        if gained <= 0:
+            return 'Not moving (est)'
+        left = (100.0 - p1) / (gained / hours)
+        if left > 24:
+            return '>24 h (est)'
+        h = int(left)
+        m = int(round((left - h) * 60))
+        if m == 60:
+            h, m = h + 1, 0
+        return f'~{h} h {m} min (est)' if h else f'~{m} min (est)'
+
     # ----- table -----
     def table_rows(self):
         rows = []
-        for n, (folder, info) in enumerate(self.info.items(), 1):
+        for folder, info in self.info.items():
             last = info.get('last') or {}
-            pct = last.get('pct')
             rows.append({
-                'folder': folder, 'num': n, 'page': info.get('page', '—'),
+                'folder': folder, 'page': info.get('page', '—'),
                 'name': info['name'], 'state': info['state'],
                 'ids': ', '.join(last.get('ids', [])) or '-',
-                'pct': pct, 'change': last.get('change'),
+                'pct': last.get('pct'), 'change': last.get('change'),
                 'timer': last.get('timer', '-'), 'checked': last.get('time', '-'),
             })
+        # Rank by progress, highest first; windows with no reading go last. Ties keep launch order.
+        rows.sort(key=lambda r: -(r['pct'] if r['pct'] is not None else -1))
+        for n, r in enumerate(rows, 1):
+            r['num'] = n
         return rows
 
     def refresh_tree(self):
