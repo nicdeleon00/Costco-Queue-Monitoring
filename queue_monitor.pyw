@@ -198,6 +198,63 @@ def is_devtools_text(s):
     return s.startswith('\xa0') or '<' in s or 'class=' in s
 
 
+def parse_page(title, records):
+    """Turn a window's records into queue fields.
+
+    Each record is a dict: control (UIA control type), automation_id, text,
+    progress (0-100 or None; only set for progress bars). Works the same on live
+    windows and on saved snapshots, so it can be tested offline.
+    """
+    parts = [title]
+    by_id = {}
+    progress = []
+    for r in records:
+        aid = r.get('automation_id')
+        if aid == 'MainPart_lbWhichIsIn':
+            by_id['time'] = (r.get('text') or '').strip()
+        elif aid == 'MainPart_divProgressbar':
+            by_id['bar'] = r.get('progress')
+        if r.get('control') == 'ProgressBar' and r.get('progress') is not None:
+            progress.append(r['progress'])
+        s = (r.get('text') or '').strip()
+        if s and s not in parts and not is_devtools_text(s):
+            parts.append(s)
+    body = '\n'.join(parts)
+    ids = list(dict.fromkeys(ID.findall(body)))
+    if by_id.get('bar') is not None:
+        pct = by_id['bar']
+    elif progress:
+        pct = progress[0]
+    else:
+        pcts = list(dict.fromkeys(PCT.findall(body)))
+        pct = float(pcts[0]) if len(pcts) == 1 else None
+    return {'title': title, 'ids': ids, 'pct': pct,
+            'timer': by_id.get('time') or pick_timer(body), 'body': body}
+
+
+def collect_records(win):
+    """Read every UIA node under a live Chrome window into plain records."""
+    records = []
+    for node in win.descendants():
+        rec = {'control': None, 'automation_id': None, 'text': '', 'progress': None}
+        try:
+            rec['control'] = node.element_info.control_type
+        except Exception:
+            pass
+        try:
+            rec['automation_id'] = node.element_info.automation_id
+        except Exception:
+            pass
+        try:
+            rec['text'] = node.window_text() or ''
+        except Exception:
+            pass
+        if rec['control'] == 'ProgressBar':
+            rec['progress'] = progress_value(node)
+        records.append(rec)
+    return records
+
+
 def scan_hwnds(wanted):
     """Return {hwnd: {'title', 'ids', 'pct', 'timer', 'body'}} for the given Chrome window handles."""
     import comtypes
@@ -209,44 +266,7 @@ def scan_hwnds(wanted):
             if win.handle not in wanted:
                 continue
             try:
-                title = win.window_text()
-                bodies = []; progress = []; by_id = {}
-                # Chrome only exposes its page document on some scans, so read the whole window.
-                for doc in [win]:
-                    parts = [win.window_text()]
-                    for node in win.descendants():
-                        try:
-                            # Chrome exposes the page's element id as the UIA automation id.
-                            aid = node.element_info.automation_id
-                            if aid == 'MainPart_lbWhichIsIn':
-                                by_id['time'] = node.window_text().strip()
-                            elif aid == 'MainPart_divProgressbar':
-                                by_id['bar'] = node
-                        except Exception:
-                            pass
-                        try:
-                            if node.element_info.control_type == 'ProgressBar':
-                                progress.append(node)
-                        except Exception:
-                            pass
-                        try:
-                            s = node.window_text().strip()
-                            if s and s not in parts and not is_devtools_text(s):
-                                parts.append(s)
-                        except Exception:
-                            pass
-                    bodies.append('\n'.join(parts))
-                body = '\n'.join(bodies)
-                ids = list(dict.fromkeys(ID.findall(body)))
-                bar_nodes = [by_id['bar']] if 'bar' in by_id else progress
-                vals = [v for v in (progress_value(n) for n in bar_nodes) if v is not None]
-                if vals:
-                    pct = vals[0]
-                else:
-                    pcts = list(dict.fromkeys(PCT.findall(body)))
-                    pct = float(pcts[0]) if len(pcts) == 1 else None
-                out[win.handle] = {'title': title, 'ids': ids, 'pct': pct,
-                                   'timer': by_id.get('time') or pick_timer(body), 'body': body}
+                out[win.handle] = parse_page(win.window_text(), collect_records(win))
             except Exception as e:
                 out[win.handle] = {'error': str(e)}
     finally:
