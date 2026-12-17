@@ -110,6 +110,28 @@ SW_RESTORE = 9
 VK_MENU = 0x12
 
 
+kernel32 = ctypes.windll.kernel32
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+
+def process_name(hwnd):
+    """Executable name (lowercase, e.g. 'chrome.exe') that owns a window, or ''."""
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    handle = kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ''
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(1024)
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            return os.path.basename(buf.value).lower()
+        return ''
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def chrome_hwnds():
     found = []
 
@@ -117,7 +139,8 @@ def chrome_hwnds():
         if user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd) > 0:
             buf = ctypes.create_unicode_buffer(256)
             user32.GetClassNameW(hwnd, buf, 256)
-            if buf.value == "Chrome_WidgetWin_1":
+            # Electron apps (Claude, Discord) use the same window class, so also check the process.
+            if buf.value == "Chrome_WidgetWin_1" and process_name(hwnd) == "chrome.exe":
                 found.append(hwnd)
         return True
 
@@ -543,8 +566,12 @@ class App:
 
     def adopt_open_windows(self):
         """Track Chrome windows that are already open and were not launched by this app."""
+        live = set(chrome_hwnds())
+        # Drop rows adopted earlier that are no longer Chrome windows (e.g. from before this filter).
+        for key in [k for k in self.info if k.startswith('window-') and self.info[k]['hwnd'] not in live]:
+            del self.info[key]
         tracked = {v['hwnd'] for v in self.info.values()}
-        for hw in chrome_hwnds():
+        for hw in live:
             if hw in tracked:
                 continue
             self.info[f'window-{hw}'] = {'name': 'Open window', 'hwnd': hw, 'slot': None,
