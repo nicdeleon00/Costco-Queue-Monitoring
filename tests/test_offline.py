@@ -59,6 +59,17 @@ class ParsePage(unittest.TestCase):
         self.assertEqual(r['timer'], 'Not found')
 
 
+class EventEnded(unittest.TestCase):
+    def test_ended_text_is_detected(self):
+        records = [{'control': 'Text', 'automation_id': 'lbHeaderH2',
+                    'text': 'The event has ended', 'progress': None}]
+        self.assertTrue(qm.parse_page('Costco - Google Chrome', records)['ended'])
+
+    def test_normal_page_not_ended(self):
+        records = [{'control': 'Text', 'automation_id': None, 'text': 'Queue is open', 'progress': None}]
+        self.assertFalse(qm.parse_page('Costco - Google Chrome', records)['ended'])
+
+
 def parse_ids(records):
     return qm.parse_page('t', records)['ids']
 

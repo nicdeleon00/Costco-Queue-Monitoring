@@ -221,6 +221,9 @@ def is_devtools_text(s):
     return s.startswith('\xa0') or '<' in s or 'class=' in s
 
 
+EVENT_ENDED = 'the event has ended'
+
+
 def parse_page(title, records):
     """Turn a window's records into queue fields.
 
@@ -251,7 +254,8 @@ def parse_page(title, records):
     else:
         pcts = list(dict.fromkeys(PCT.findall(body)))
         pct = float(pcts[0]) if len(pcts) == 1 else None
-    return {'title': title, 'ids': ids, 'pct': pct,
+    ended = any(EVENT_ENDED in (r.get('text') or '').lower() for r in records)
+    return {'title': title, 'ids': ids, 'pct': pct, 'ended': ended,
             'timer': by_id.get('time') or pick_timer(body), 'body': body}
 
 
@@ -634,6 +638,9 @@ class App:
                     timer = est
             info['last'] = {'time': shown, 'ids': r['ids'], 'pct': pct,
                             'change': change, 'timer': timer}
+            if r.get('ended'):
+                info['state'] = 'ended'  # stops periodic checks for this window
+                info['last']['timer'] = 'Event ended'
             bodies.append(f"{info['name']}\n{r['body']}")
             # Log only windows that show queue data, not every Chrome window.
             if r['ids'] or pct is not None:
@@ -641,7 +648,9 @@ class App:
         self.raw = bodies
         self.refresh_tree()
         note = f' Error: {err}' if err else ''
-        self.set_status(f'Checked {len(wanted)} windows at {shown}.{note}')
+        ended = sum(1 for k in wanted.values() if self.info[k]['state'] == 'ended')
+        end_note = f' {ended} event(s) ended; no longer checked.' if ended else ''
+        self.set_status(f'Checked {len(wanted)} windows at {shown}.{end_note}{note}')
 
     def estimate_time_left(self, folder):
         """Estimate time left from how fast progress has moved recently. Returns text, or None."""
