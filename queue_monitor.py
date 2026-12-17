@@ -3,11 +3,12 @@ Queue Monitor (Windows only)
 
 - Opens Chrome profiles in batches of 5. After each batch, solve any captchas,
   then press Continue to load the next batch.
-- Each profile gets a fixed spot on screen (slot 1-6 in a 3x2 grid).
+- Each profile gets a fixed spot on screen (spot 1-6 in a 3x2 grid).
   When you press Continue, the finished batch is parked off-screen; click the
-  profile in the table and press Show to bring it back.
-- Every N seconds, checks queue IDs, progress %, and time left, and appends
-  each check to queue_log.csv next to this file.
+  row and press Show to bring it back.
+- Every N seconds, reads each window's progress %, time left, and queue IDs,
+  shows them in a table with a live progress bar, and appends each check to
+  queue_log.csv next to this file.
 """
 import csv, json, math, os, re, subprocess, threading, time
 import ctypes
@@ -186,7 +187,7 @@ def progress_value(node):
 
 
 def scan_hwnds(wanted):
-    """Return {hwnd: {'ids', 'pct', 'timer', 'body'}} for the given Chrome window handles."""
+    """Return {hwnd: {'title', 'ids', 'pct', 'timer', 'body'}} for the given Chrome window handles."""
     import comtypes
     from pywinauto import Desktop
     comtypes.CoInitialize()
@@ -196,6 +197,7 @@ def scan_hwnds(wanted):
             if win.handle not in wanted:
                 continue
             try:
+                title = win.window_text()
                 bodies = []; progress = []
                 for doc in win.descendants(control_type='Document'):
                     parts = [doc.window_text()]
@@ -220,7 +222,8 @@ def scan_hwnds(wanted):
                 else:
                     pcts = list(dict.fromkeys(PCT.findall(body)))
                     pct = float(pcts[0]) if len(pcts) == 1 else None
-                out[win.handle] = {'ids': ids, 'pct': pct, 'timer': pick_timer(body), 'body': body}
+                out[win.handle] = {'title': title, 'ids': ids, 'pct': pct,
+                                   'timer': pick_timer(body), 'body': body}
             except Exception as e:
                 out[win.handle] = {'error': str(e)}
     finally:
@@ -235,7 +238,39 @@ def write_log(stamp, name, folder, ids, pct, timer):
         if new:
             w.writerow(['checked_at', 'profile', 'folder', 'queue_id', 'progress', 'time_left'])
         for q in (ids or ['']):
-            w.writerow([stamp, name, folder, q, '' if pct is None else f'{pct:.0f}', timer])
+            w.writerow([stamp, name, folder, q, '' if pct is None else f'{pct:.1f}', timer])
+
+
+# ---------- drawing helpers ----------
+FONT = ('Segoe UI', 10)
+FONT_B = ('Segoe UI', 10, 'bold')
+FONT_PCT = ('Segoe UI', 12, 'bold')
+FONT_TITLE = ('Segoe UI', 14, 'bold')
+HEADER_H = 40
+ROW_H = 56
+CANVAS_W = 1100
+BAR_X0, BAR_X1, BAR_H = 280, 500, 8
+PCT_X = 600
+PILL_X0, PILL_X1 = 640, 740
+TIME_X = 768
+CHECK_X = 960
+
+
+def round_rect(c, x0, y0, x1, y1, r, **kw):
+    r = max(0, min(r, (x1 - x0) / 2, (y1 - y0) / 2))
+    pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1,
+           x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
+    return c.create_polygon(pts, smooth=True, **kw)
+
+
+def change_style(ch):
+    if ch is None:
+        return '—', '#e6e8eb', '#5b6470'
+    if ch > 0:
+        return f'+{ch:.1f}', '#dff5e1', '#2e7d32'
+    if ch < 0:
+        return f'{ch:.1f}', '#fde8e8', '#b42318'
+    return '0.0', '#e6e8eb', '#5b6470'
 
 
 # ---------- app ----------
@@ -243,15 +278,17 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title('Queue Monitor')
-        root.geometry('1120x640')
+        root.geometry('1140x680')
         self.stop_evt = threading.Event()
         self.continue_evt = threading.Event()
-        self.info = {}      # folder -> {'name','hwnd','slot','state','last'}
+        self.info = {}      # folder -> {'name','hwnd','slot','state','last','page'}
         self.history = {}   # folder -> [progress values]
         self.raw = []
+        self.selected = None
         self.launching = False
         self.scanning = False
         self.check_job = None
+        self.row_folders = []
 
         top = ttk.Frame(root, padding=10); top.pack(fill='x')
         ttk.Label(top, text='Link:').grid(row=0, column=0, sticky='w')
@@ -288,18 +325,23 @@ class App:
         ttk.Button(bar, text='Export CSV', command=self.export).pack(side='left', padx=4)
         ttk.Button(bar, text='View detected text', command=self.inspect).pack(side='left')
 
-        self.tree = ttk.Treeview(root, columns=('profile', 'slot', 'id', 'pct', 'change', 'timer', 'checked', 'state'),
-                                 show='headings', selectmode='browse')
-        for k, label, w in [('profile', 'Profile', 150), ('slot', 'Spot', 50), ('id', 'Queue ID', 260),
-                            ('pct', 'Progress', 80), ('change', 'Change', 70), ('timer', 'Time left', 230),
-                            ('checked', 'Checked', 80), ('state', 'Window', 80)]:
-            self.tree.heading(k, text=label); self.tree.column(k, width=w)
-        self.tree.pack(fill='both', expand=True, padx=10, pady=5)
-        self.tree.bind('<Double-1>', lambda _ev: self.show_selected())
+        self.title_var = tk.StringVar(value='All queues')
+        ttk.Label(root, textvariable=self.title_var, font=FONT_TITLE, padding=(12, 6)).pack(anchor='w')
+
+        table_frame = ttk.Frame(root, padding=(10, 0)); table_frame.pack(fill='both', expand=True)
+        self.canvas = tk.Canvas(table_frame, bg='#ffffff', highlightthickness=0, width=CANVAS_W)
+        vsb = ttk.Scrollbar(table_frame, orient='vertical', command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=vsb.set)
+        self.canvas.pack(side='left', fill='both', expand=True)
+        vsb.pack(side='right', fill='y')
+        self.canvas.bind('<Button-1>', self.on_click)
+        self.canvas.bind('<Double-Button-1>', lambda _ev: self.show_selected())
+        self.canvas.bind('<MouseWheel>', lambda ev: self.canvas.yview_scroll(-1 if ev.delta > 0 else 1, 'units'))
 
         self.status = tk.StringVar(value='Ready. Click Launch Profiles.')
-        ttk.Label(root, textvariable=self.status, wraplength=1040).pack(pady=6)
+        ttk.Label(root, textvariable=self.status, wraplength=1080).pack(pady=6)
         root.protocol('WM_DELETE_WINDOW', self.on_close)
+        self.refresh_tree()
         self.schedule_check()
 
     # ----- helpers -----
@@ -374,7 +416,7 @@ class App:
                     else:
                         place(hw, slot)
                         self.info[folder] = {'name': name, 'hwnd': hw, 'slot': slot,
-                                             'state': 'open', 'last': None}
+                                             'state': 'open', 'last': None, 'page': '—'}
                         opened_here.append(folder)
                         self.ui(self.refresh_tree)
                         self.ui(self.set_status, f'Batch {bi + 1}/{len(batches)}: opened {name}.')
@@ -479,6 +521,9 @@ class App:
                 info['last'] = {'time': shown, 'ids': [], 'pct': None, 'change': None,
                                 'timer': 'Read error: ' + r['error'][:60]}
                 continue
+            title = (r.get('title') or '').split(' - ')[0].strip()
+            if title:
+                info['page'] = title[:28]
             pct = r['pct']
             prev = [p for p in self.history.get(folder, []) if p is not None]
             change = (pct - prev[-1]) if (pct is not None and prev) else None
@@ -492,26 +537,70 @@ class App:
         note = f' Error: {err}' if err else ''
         self.set_status(f'Checked {len(wanted)} windows at {shown}.{note}')
 
-    # ----- table + actions -----
-    def refresh_tree(self):
-        self.tree.delete(*self.tree.get_children())
-        for folder, info in self.info.items():
+    # ----- table -----
+    def table_rows(self):
+        rows = []
+        for n, (folder, info) in enumerate(self.info.items(), 1):
             last = info.get('last') or {}
-            ids = ', '.join(last.get('ids', [])) or '-'
             pct = last.get('pct')
-            pct_s = f'{pct:.0f}%' if pct is not None else '-'
-            ch = last.get('change')
-            ch_s = f'{ch:+.0f}' if ch is not None else '-'
-            self.tree.insert('', 'end', iid=folder, values=(
-                info['name'], info['slot'] + 1, ids, pct_s, ch_s,
-                last.get('timer', '-'), last.get('time', '-'), info['state']))
+            rows.append({
+                'folder': folder, 'num': n, 'page': info.get('page', '—'),
+                'name': info['name'], 'state': info['state'],
+                'ids': ', '.join(last.get('ids', [])) or '-',
+                'pct': pct, 'change': last.get('change'),
+                'timer': last.get('timer', '-'), 'checked': last.get('time', '-'),
+            })
+        return rows
+
+    def refresh_tree(self):
+        rows = self.table_rows()
+        self.row_folders = [r['folder'] for r in rows]
+        self.title_var.set(f'All queues    {len(rows)} windows')
+        c = self.canvas
+        c.delete('all')
+        c.create_rectangle(0, 0, CANVAS_W, HEADER_H, fill='#f5f6f8', outline='')
+        for x, label in [(24, '#'), (110, 'Page'), (BAR_X0, 'Progress'), (PILL_X0, 'Change'),
+                         (TIME_X, 'Time left'), (CHECK_X, 'Checked')]:
+            c.create_text(x, HEADER_H / 2, text=label, anchor='w', fill='#5b6470', font=FONT)
+        y = HEADER_H
+        for r in rows:
+            cy = y + ROW_H / 2
+            selected = r['folder'] == self.selected
+            c.create_rectangle(0, y, CANVAS_W, y + ROW_H,
+                               fill='#d9e6fb' if selected else '#ffffff', outline='#e3e5e8')
+            c.create_text(24, cy, text=f"#{r['num']}", anchor='w', fill='#111111', font=FONT_B)
+            c.create_text(110, cy - 9, text=r['page'], anchor='w', fill='#111111', font=FONT)
+            sub = r['name'] if r['state'] == 'open' else f"{r['name']} · {r['state']}"
+            c.create_text(110, cy + 10, text=sub, anchor='w', fill='#8a929c', font=('Segoe UI', 8))
+            # live progress bar
+            round_rect(c, BAR_X0, cy - BAR_H / 2, BAR_X1, cy + BAR_H / 2, BAR_H / 2,
+                       fill='#e3e5e8', outline='')
+            if r['pct'] is not None and r['pct'] > 0:
+                fw = (BAR_X1 - BAR_X0) * min(100.0, r['pct']) / 100.0
+                round_rect(c, BAR_X0, cy - BAR_H / 2, BAR_X0 + max(fw, BAR_H), cy + BAR_H / 2, BAR_H / 2,
+                           fill='#2f5bea', outline='')
+            pct_text = f"{r['pct']:.1f}%" if r['pct'] is not None else '—'
+            c.create_text(PCT_X, cy, text=pct_text, anchor='e', fill='#111111', font=FONT_PCT)
+            label, bg, fg = change_style(r['change'])
+            round_rect(c, PILL_X0, cy - 13, PILL_X1, cy + 13, 13, fill=bg, outline='')
+            c.create_text((PILL_X0 + PILL_X1) / 2, cy, text=label, fill=fg, font=FONT_B)
+            c.create_text(TIME_X, cy, text=r['timer'], anchor='w', fill='#111111', font=FONT)
+            c.create_text(CHECK_X, cy, text=r['checked'], anchor='w', fill='#5b6470', font=FONT)
+            y += ROW_H
+        c.config(scrollregion=(0, 0, CANVAS_W, max(y + 10, HEADER_H + 10)))
+
+    def on_click(self, event):
+        y = self.canvas.canvasy(event.y)
+        idx = int((y - HEADER_H) // ROW_H)
+        if 0 <= idx < len(self.row_folders):
+            self.selected = self.row_folders[idx]
+            self.refresh_tree()
 
     def show_selected(self):
-        sel = self.tree.selection()
-        if not sel:
-            self.set_status('Click a profile in the table first.'); return
-        info = self.info.get(sel[0])
-        if not info or not is_alive(info['hwnd']):
+        if not self.selected or self.selected not in self.info:
+            self.set_status('Click a row in the table first.'); return
+        info = self.info[self.selected]
+        if not is_alive(info['hwnd']):
             self.set_status('That Chrome window is closed.'); return
         if info['state'] == 'parked':
             place(info['hwnd'], info['slot'])
@@ -520,13 +609,18 @@ class App:
         self.refresh_tree()
         self.set_status(f"Showing {info['name']}.")
 
+    # ----- other actions -----
     def export(self):
         p = filedialog.asksaveasfilename(defaultextension='.csv', filetypes=[('CSV', '*.csv')])
         if p:
             with open(p, 'w', newline='', encoding='utf-8-sig') as f:
                 w = csv.writer(f)
-                w.writerow(['profile', 'spot', 'queue_id', 'progress', 'change', 'time_left', 'checked', 'window'])
-                w.writerows(self.tree.item(i, 'values') for i in self.tree.get_children())
+                w.writerow(['num', 'page', 'profile', 'state', 'queue_id', 'progress', 'change', 'time_left', 'checked'])
+                for r in self.table_rows():
+                    w.writerow([r['num'], r['page'], r['name'], r['state'], r['ids'],
+                                '' if r['pct'] is None else f"{r['pct']:.1f}",
+                                '' if r['change'] is None else f"{r['change']:+.1f}",
+                                r['timer'], r['checked']])
 
     def inspect(self):
         w = tk.Toplevel(self.root)
