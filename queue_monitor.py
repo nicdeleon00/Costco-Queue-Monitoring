@@ -198,10 +198,19 @@ def scan_hwnds(wanted):
                 continue
             try:
                 title = win.window_text()
-                bodies = []; progress = []
+                bodies = []; progress = []; by_id = {}
                 for doc in win.descendants(control_type='Document'):
                     parts = [doc.window_text()]
                     for node in doc.descendants():
+                        try:
+                            # Chrome exposes the page's element id as the UIA automation id.
+                            aid = node.element_info.automation_id
+                            if aid == 'MainPart_lbWhichIsIn':
+                                by_id['time'] = node.window_text().strip()
+                            elif aid == 'MainPart_divProgressbar':
+                                by_id['bar'] = node
+                        except Exception:
+                            pass
                         try:
                             if node.element_info.control_type == 'ProgressBar':
                                 progress.append(node)
@@ -216,14 +225,15 @@ def scan_hwnds(wanted):
                     bodies.append('\n'.join(parts))
                 body = '\n'.join(bodies)
                 ids = list(dict.fromkeys(ID.findall(body)))
-                vals = [v for v in (progress_value(n) for n in progress) if v is not None]
+                bar_nodes = [by_id['bar']] if 'bar' in by_id else progress
+                vals = [v for v in (progress_value(n) for n in bar_nodes) if v is not None]
                 if vals:
                     pct = vals[0]
                 else:
                     pcts = list(dict.fromkeys(PCT.findall(body)))
                     pct = float(pcts[0]) if len(pcts) == 1 else None
                 out[win.handle] = {'title': title, 'ids': ids, 'pct': pct,
-                                   'timer': pick_timer(body), 'body': body}
+                                   'timer': by_id.get('time') or pick_timer(body), 'body': body}
             except Exception as e:
                 out[win.handle] = {'error': str(e)}
     finally:
