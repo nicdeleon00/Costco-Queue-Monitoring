@@ -1,8 +1,8 @@
 # Costco Queue Monitor
 
-A Windows desktop app that opens several Chrome profiles, arranges them on
-your screen, and periodically reads each window's queue ID, progress
-percentage, and time left, logging every check to a CSV file.
+A single-file Windows app that opens several Chrome profiles in batches,
+arranges them on your screen, and tracks each window's queue ID, progress
+percentage, and time left in a live table. Every check is logged to a CSV file.
 
 > **Not affiliated with Costco.** This is an independent, unofficial tool.
 > "Costco" is used only to describe what it is for.
@@ -12,41 +12,43 @@ percentage, and time left, logging every check to a CSV file.
 - **Batch loading.** Opens profiles 5 at a time. After each batch, the app
   waits until you press **Continue**, so you can solve any captchas by hand.
 - **Fixed spots on screen.** Each profile in a batch gets its own spot in a
-  3×2 grid (numbered 1–6 in the table).
+  3×2 grid (spots 1–6).
 - **Parking.** When you press Continue, the finished batch moves just off the
   right edge of the screen to make room for the next one. The windows stay
   open and are still checked.
 - **Skips profiles that are already open.** A profile that appears to be in
   use by a running Chrome is left alone.
-- **Periodic checks.** Every 60 seconds by default (configurable). Each check
-  reads queue ID, progress %, and time left, and shows the change since the
-  last check.
+- **Live table.** Each row shows a progress bar filled to the page's value, the
+  percentage, a change pill (green up, grey flat, red down), time left, and the
+  time of the last check.
+- **Periodic checks.** Every 60 seconds by default (configurable), plus a
+  **Check Now** button.
 - **CSV log.** Every check is appended to `queue_log.csv` next to the script.
-- **Show Selected Chrome.** Select a profile and press the button (or
-  double-click) to bring its window forward.
+- **Show Selected Chrome.** Click a row and press the button (or double-click)
+  to bring its window forward.
 - **Export CSV** of the current table.
-- **No console window.** The `.vbs` launcher starts the app silently.
+- **Single file, no terminal.** One `.pyw` file. It installs its one
+  dependency the first time it runs.
 
 ## Requirements
 
 - Windows 10 or 11
-- [Python 3](https://www.python.org/downloads/) installed with the
-  **py launcher** and `pyw` option (the default installer includes both)
+- [Python 3](https://www.python.org/downloads/) installed with the default
+  options (this includes the `py` launcher and `pythonw`)
 - Google Chrome, with the profiles you want to use already set up
-- [pywinauto](https://pypi.org/project/pywinauto/) (installed by the setup
-  script)
 
-## Setup
+## Get it
 
-1. Download or clone this repository.
-2. Double-click **`Setup_Queue_Monitor.bat`**. It runs
-   `py -m pip install pywinauto` once and then waits for you to close it.
-   You only need to do this once.
+Download `queue_monitor.pyw` from this repository, or run this in PowerShell:
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/nicdeleon00/Costco-Queue-Monitoring/main/queue_monitor.pyw -OutFile queue_monitor.pyw
+```
 
 ## Usage
 
-1. Double-click **`Queue Monitor.vbs`**. (`Run_Queue_Monitor.bat` also works.
-   It just starts the VBS launcher.)
+1. Double-click **`queue_monitor.pyw`**. The first run installs
+   [pywinauto](https://pypi.org/project/pywinauto/) and shows a message while it does.
 2. Enter the queue link in **Link**. Optionally set:
    - **Name starts with**: only open profiles whose Chrome name starts with
      this text.
@@ -62,18 +64,16 @@ Press **Stop** to stop launching. Closing the app stops the periodic checks.
 
 ### Table columns
 
-| Column    | Meaning                                              |
-|-----------|------------------------------------------------------|
-| Profile   | Chrome profile name                                  |
-| Spot      | Screen position in the 3×2 grid (1–6)                |
-| Queue ID  | Queue identifier(s) found on the page                |
-| Progress  | Progress percentage read from the page               |
-| Change    | Difference in progress since the previous check      |
-| Time left | Time text found on the page                          |
-| Checked   | Time of the last check                               |
-| Window    | `open`, `parked`, or `closed`                        |
+| Column    | Meaning                                                 |
+|-----------|---------------------------------------------------------|
+| #         | Row number in the table                                 |
+| Page      | Page title from the Chrome window, with profile name and state below |
+| Progress  | Progress bar and percentage from the page               |
+| Change    | Difference in progress since the previous check         |
+| Time left | Time text from the page                                 |
+| Checked   | Time of the last check                                  |
 
-Values show `-` when they can't be read. Ambiguous matches show
+Values show `-` or `—` when they can't be read. Ambiguous matches show
 `Ambiguous: …` with the candidates instead of guessing.
 
 ## How it works
@@ -87,37 +87,37 @@ Values show `-` when they can't be read. Ambiguous matches show
   API (`MoveWindow`, `ShowWindow`).
 - **Active-profile check:** a profile is treated as open if its `LOCK` file
   is locked. This is a heuristic, so check that it matches what you see.
-- **Reading pages** uses Windows UI Automation through pywinauto. The app
-  reads visible text from each page and looks for:
-  - queue IDs (UUIDs or `Q-…` codes),
-  - time phrases such as "more than an hour", "under an hour", "2 hours", or
-    "12:30",
-  - progress from a progress bar's value, or a visible `xx%` as a fallback.
+- **Reading pages** uses Windows UI Automation through pywinauto:
+  - time left comes from the element with id `MainPart_lbWhichIsIn`,
+  - progress comes from the element with id `MainPart_divProgressbar`
+    (its `aria-valuenow`),
+  - if those aren't found, the app falls back to searching the visible text
+    for queue IDs, time phrases such as "more than an hour", and `xx%` values.
 
 ## Logs
 
-`queue_log.csv` is written next to `queue_monitor.py`:
+`queue_log.csv` is written next to `queue_monitor.pyw`:
 
 ```
 checked_at,profile,folder,queue_id,progress,time_left
-2026-12-16T12:20:00,Gig 1,Profile 1,Q-abc123,42,more than an hour
+2026-12-16T12:20:00,Gig 1,Profile 1,Q-abc123,46.0,more than an hour
 ```
 
 This file can contain queue IDs and profile names. It is ignored by git.
 
 ## Troubleshooting
 
-- **Nothing happens when I double-click the `.vbs`.** Check that `pyw` works
-  in a terminal. If not, reinstall Python with the py launcher enabled.
-  Otherwise run `queue_monitor.py` with `py` to see error messages.
-- **`ModuleNotFoundError: pywinauto`.** Run `Setup_Queue_Monitor.bat`.
+- **Nothing happens when I double-click the file.** Make sure Python is
+  installed with the default options. Running `py queue_monitor.pyw` from a
+  terminal shows any errors.
+- **"Could not install pywinauto."** The error box shows pip's output. Check
+  your internet connection, then run the app again.
 - **"Couldn't find chrome.exe."** Chrome must be installed in a standard
   location (`Program Files` or `%LOCALAPPDATA%`).
 - **A profile is skipped even though it is closed.** Its `LOCK` file may still
   be locked. Close that profile in Chrome and launch again.
-- **Progress says `-`.** The page may not expose its progress bar to
+- **Time or progress shows `-`.** The page may not expose those element IDs to
   accessibility tools. Use **View detected text** to see what was read.
-  The progress reader may need adjusting for that page.
 - **Windows are off-screen.** Parked windows sit just right of the main
   screen. If you use a second monitor on the right, they may appear there.
 
@@ -126,8 +126,8 @@ This file can contain queue IDs and profile names. It is ignored by git.
 - Windows only.
 - Chrome windows are matched by the order they open. Windows that open late
   can be matched to the wrong profile.
-- Parsing depends on each page's text and accessibility tree. The app can
-  break if the page changes.
+- Parsing depends on each page's element IDs and text. The app can break if
+  the page changes.
 - With many profiles open, each check can take a while.
 
 ## Use responsibly

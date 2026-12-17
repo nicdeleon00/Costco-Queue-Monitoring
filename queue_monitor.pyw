@@ -1,6 +1,9 @@
 """
 Queue Monitor (Windows only)
 
+Single file. Double-click queue_monitor.pyw to run it (no console window).
+On first run it installs its one dependency, pywinauto, by itself.
+
 - Opens Chrome profiles in batches of 5. After each batch, solve any captchas,
   then press Continue to load the next batch.
 - Each profile gets a fixed spot on screen (spot 1-6 in a 3x2 grid).
@@ -10,13 +13,13 @@ Queue Monitor (Windows only)
   shows them in a table with a live progress bar, and appends each check to
   queue_log.csv next to this file.
 """
-import csv, json, math, os, re, subprocess, threading, time
+import csv, importlib, json, math, os, re, subprocess, sys, threading, time
 import ctypes
 from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog
+from tkinter import ttk, filedialog, messagebox
 
 BATCH_SIZE = 5
 GRID_COLS, GRID_ROWS = 3, 2
@@ -643,7 +646,32 @@ class App:
         self.root.destroy()
 
 
+def ensure_dependencies(root):
+    """Install pywinauto on first run. Returns False if it could not be installed."""
+    try:
+        import pywinauto  # noqa: F401
+        return True
+    except ImportError:
+        pass
+    messagebox.showinfo('Queue Monitor',
+                        'Installing the one required package (pywinauto). '
+                        'This takes a minute the first time.', parent=root)
+    CREATE_NO_WINDOW = 0x08000000
+    result = subprocess.run([sys.executable, '-m', 'pip', 'install', 'pywinauto'],
+                            capture_output=True, text=True, creationflags=CREATE_NO_WINDOW)
+    if result.returncode != 0:
+        messagebox.showerror('Queue Monitor',
+                             'Could not install pywinauto:\n\n' + result.stderr[-800:], parent=root)
+        return False
+    importlib.invalidate_caches()
+    return True
+
+
 if __name__ == '__main__':
     root = tk.Tk()
+    root.withdraw()
+    if not ensure_dependencies(root):
+        sys.exit(1)
+    root.deiconify()
     App(root)
     root.mainloop()
